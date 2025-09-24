@@ -1,0 +1,48 @@
+{
+  "name": "grille-twitch",
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Grille interactive Twitch de 1 million de cases avec système de lots",
+  "main": "server.ts",
+  "scripts": {
+    "start": "node dist/src/server.js",
+    "dev": "nodemon --watch './src/**/*.ts' --loader ts-node/esm server.ts",
+    "build": "tsc",
+    "dev:ts": "node --loader ts-node/esm server.ts",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "twitch",
+    "grille",
+    "interactive",
+    "streaming",
+    "overlay",
+    "websocket"
+  ],
+  "author": "Didea",
+  "license": "MIT",
+  "dependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "axios": "^1.11.0",
+    "better-sqlite3": "^12.2.0",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.1",
+    "express": "^5.1.0",
+    "node-fetch": "^2.7.0",
+    "obs-websocket-js": "^5.0.6",
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1",
+    "sqlite3": "^5.1.7",
+    "tmi.js": "^1.8.5",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node-fetch": "^2.6.13",
+    "@types/tmi.js": "^1.8.6",
+    "concurrently": "^9.2.0",
+    "nodemon": "^3.1.10",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.2"
+  }
+}

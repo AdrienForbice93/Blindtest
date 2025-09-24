@@ -1,0 +1,332 @@
+
+# ================================================================
+# .gitignore pour GrilleTwitch - Application Twitch Interactive
+# ================================================================
+
+# =====================================
+# 🔐 FICHIERS SENSIBLES ET SECRETS
+# =====================================
+
+# Variables d'environnement (contiennent tokens Twitch, clés API)
+.env
+.env.local
+.env.development
+.env.test
+.env.production
+.env.staging
+
+# Fichiers de configuration avec secrets
+config/secrets.json
+config/keys.json
+*.key
+*.pem
+*.p12
+*.pfx
+
+# =====================================
+# 💾 BASE DE DONNÉES ET SAUVEGARDES
+# =====================================
+
+# Base de données SQLite (contient données utilisateur)
+data/
+data/grid.db
+data/grid.db-journal
+data/grid.db-wal
+data/grid.db-shm
+
+# Sauvegardes automatiques (peuvent être volumineuses)
+data/backups/*.db
+data/backups/*.sql
+data/backups/*.backup
+backups/
+*.backup
+
+# Fichiers de sauvegarde temporaires
+data/failedTokens.json
+
+# Logs de base de données
+*.log
+logs/
+data/logs/
+
+# =====================================
+# 📦 DEPENDENCIES ET MODULES
+# =====================================
+
+# Node.js modules
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Package-lock alternatifs
+yarn.lock
+pnpm-lock.yaml
+
+# =====================================
+# 🛠️ FICHIERS DE BUILD ET CACHE
+# =====================================
+
+# Cache et fichiers temporaires
+.cache/
+.tmp/
+.temp/
+*.tmp
+*.temp
+
+# Fichiers de build (si vous en ajoutez)
+dist/
+build/
+out/
+.next/
+
+# ESLint cache
+.eslintcache
+
+# =====================================
+# 🖥️ FICHIERS IDE ET ÉDITEURS
+# =====================================
+
+# Visual Studio Code (garder seulement les settings partagés)
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# JetBrains IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# Vim/Neovim
+*.swp
+*.swo
+*~
+
+# Emacs
+*~
+\#*\#
+/.emacs.desktop
+/.emacs.desktop.lock
+*.elc
+
+# =====================================
+# 🖼️ MÉDIAS ET ASSETS VOLUMINEUX
+# =====================================
+
+# Images temporaires ou générées
+*.png.tmp
+*.jpg.tmp
+*.jpeg.tmp
+*.gif.tmp
+*.svg.tmp
+
+# Vidéos et audios (si vous en ajoutez)
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.mp3
+*.wav
+*.flac
+
+# Fichiers volumineux (plus de 100MB)
+*.zip
+*.rar
+*.7z
+*.tar.gz
+
+# =====================================
+# 📊 DONNÉES ET RAPPORTS
+# =====================================
+
+# Données de test et fixtures
+test-data/
+fixtures/
+mock-data/
+*.test.db
+
+# Rapports de coverage et tests
+coverage/
+.nyc_output/
+.coverage/
+htmlcov/
+
+# Rapports de performance
+lighthouse-reports/
+performance-reports/
+
+# =====================================
+# 🔧 FICHIERS DE MAINTENANCE
+# =====================================
+
+# Scripts de maintenance temporaires
+maintenance-temp.js
+cleanup-temp.js
+debug-temp.js
+
+# Fichiers de migration temporaires
+migration-*.temp.sql
+rollback-*.temp.sql
+
+# =====================================
+# 🖥️ FICHIERS SYSTÈME
+# =====================================
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.cab
+*.msi
+*.msix
+*.msm
+*.msp
+*.lnk
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# =====================================
+# 🚀 DÉPLOIEMENT ET PRODUCTION
+# =====================================
+
+# Variables d'environnement de prod
+.env.production.local
+.env.prod
+
+# Fichiers PM2
+ecosystem.config.js
+pm2.config.js
+
+# Docker
+.dockerignore
+docker-compose.override.yml
+.docker/
+
+# Kubernetes
+k8s-secrets.yaml
+*.k8s.local.yaml
+
+# =====================================
+# 🧹 FICHIERS TEMPORAIRES DU PROJET
+# =====================================
+
+# Scripts PowerShell temporaires (ceux que nous avons créés)
+fix-*.ps1
+comment-*.ps1
+cleanup-*.ps1
+manage-*.ps1
+
+# Fichiers de debug temporaires
+debug-*.json
+test-*.json
+temp-*.js
+
+# Logiciels de telechargement et d' extraction de videos
+[ffmpeg.exe](http://_vscodecontentref_/3)
+*.yt-dlp.conf
+*.youtube-dl.conf
+*.ffmpeg-log.txt
+ffmpeg.exe
+yt-dlp.exe
+cookies.txt
+
+# Sauvegardes de fichiers (.backup, .old, etc.)
+*.backup
+*.old
+*.bak
+*.orig
+
+# =====================================
+# 📝 DOCUMENTATION SENSIBLE
+# =====================================
+
+# Notes privées et TODO personnels
+NOTES-PRIVEES.md
+TODO-PERSO.md
+SECRETS.md
+PASSWORDS.md
+
+# =====================================
+# 🔍 OUTILS D'ANALYSE
+# =====================================
+
+# SonarQube
+.sonarqube/
+.sonar/
+
+# Security scanners
+.snyk
+.security/
+
+# =====================================
+# 📱 MOBILE ET ELECTRON (FUTUR)
+# =====================================
+
+# Si vous ajoutez Electron
+app/
+electron-builder.yml
+dist_electron/
+
+# Cordova/PhoneGap
+platforms/
+plugins/
+www/
+
+# =====================================
+# ✅ EXCEPTIONS - À GARDER
+# =====================================
+
+# Garder le fichier .env.example (template)
+!.env.example
+
+# Garder les assets essentiels
+!public/assets/
+!public/*.png
+!public/*.jpg
+!public/*.svg
+
+# Garder la documentation importante
+!README.md
+!docs/
+!CHANGELOG.md
+
+# Garder les configurations partagées
+!package.json
+!package-lock.json
+
