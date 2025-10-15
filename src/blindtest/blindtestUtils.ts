@@ -9,7 +9,58 @@
  */
 
 export function normalize(str: string): string {
-  return str
+  const steps = [
+    { step: "original", value: str },
+    { step: "lowercase", value: str.toLowerCase() },
+    { step: "nfd", value: str.toLowerCase().normalize("NFD") },
+    {
+      step: "accents",
+      value: str
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, ""),
+    },
+    {
+      step: "punctuation",
+      value: str
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[:,\-]/g, " "),
+    },
+    {
+      step: "spaces",
+      value: str
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[:,\-]/g, " ")
+        .replace(/\s+/g, " "),
+    },
+    {
+      step: "plurals",
+      value: str
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[:,\-]/g, " ")
+        .replace(/\s+/g, " ")
+        .replace(/s\b/g, ""),
+    },
+    {
+      step: "clean",
+      value: str
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[:,\-]/g, " ")
+        .replace(/\s+/g, " ")
+        .replace(/s\b/g, "")
+        .replace(/[^a-z0-9 ]/g, ""),
+    },
+  ];
+
+  const result = str
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -18,6 +69,13 @@ export function normalize(str: string): string {
     .replace(/s\b/g, "")
     .replace(/[^a-z0-9 ]/g, "")
     .trim();
+
+  // Log seulement si il y a une transformation significative
+  if (str !== result) {
+    console.log(`[NORMALIZE] "${str}" → "${result}"`);
+  }
+
+  return result;
 }
 
 export function levenshtein(a: string, b: string): number {
@@ -60,15 +118,47 @@ export function checkBlindtestAnswer(
   answersArray: string[],
   currentWinners: string[]
 ): BlindtestValidationResult {
+  console.log(`[VALIDATION] 📝 ENTRÉE - Réponse utilisateur: "${userAnswer}"`);
+  console.log(
+    `[VALIDATION] 🎯 RÉPONSES ATTENDUES: [${answersArray
+      .map((a) => `"${a}"`)
+      .join(", ")}]`
+  );
+
   const normUser = normalize(userAnswer);
+  console.log(`[VALIDATION] 🔄 NORMALISÉ: "${userAnswer}" → "${normUser}"`);
+
   let isGood = false;
   let winnerIndex = -1;
+  let bestMatch = { answer: "", distance: Infinity };
+
   for (const ans of answersArray) {
     const normAnswer = normalize(ans || "");
-    if (normUser === normAnswer || levenshtein(normUser, normAnswer) <= 2) {
+    const distance = levenshtein(normUser, normAnswer);
+    const exactMatch = normUser === normAnswer;
+    const tolerantMatch = distance <= 2;
+
+    console.log(
+      `[VALIDATION] 📊 "${ans}" → "${normAnswer}" | Distance: ${distance} | Exact: ${exactMatch} | Toléré: ${tolerantMatch}`
+    );
+
+    if (distance < bestMatch.distance) {
+      bestMatch = { answer: ans, distance };
+    }
+
+    if (exactMatch || tolerantMatch) {
       isGood = true;
+      console.log(
+        `[VALIDATION] ✅ MATCH TROUVÉ avec "${ans}" (distance: ${distance})`
+      );
       break;
     }
+  }
+
+  if (!isGood) {
+    console.log(
+      `[VALIDATION] ❌ AUCUN MATCH - Meilleure tentative: "${bestMatch.answer}" (distance: ${bestMatch.distance})`
+    );
   }
   if (isGood) {
     // Si déjà dans les 5 premiers, ignorer

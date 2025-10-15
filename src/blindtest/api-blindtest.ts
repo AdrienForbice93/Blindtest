@@ -1,9 +1,47 @@
+// import { Router } from "express"; // déjà importé plus bas
+// --- État des blindtests par section (isolation complète) ---
+type BlindtestState = {
+  running: boolean;
+  questions: any[];
+  startedAt?: number; // Timestamp de démarrage
+  currentIndex?: number; // Index de la question actuelle
+};
+const blindtestStates = new Map<number, BlindtestState>(); // sectionId -> état
+
+// Utilitaires pour gérer l'état par section
+export function getBlindtestState(sectionId: number): BlindtestState {
+  if (!blindtestStates.has(sectionId)) {
+    blindtestStates.set(sectionId, {
+      running: false,
+      questions: [],
+      startedAt: undefined,
+      currentIndex: 0,
+    });
+  }
+  return blindtestStates.get(sectionId)!;
+}
+
+export function setBlindtestState(
+  sectionId: number,
+  state: BlindtestState
+): void {
+  blindtestStates.set(sectionId, state);
+}
+// const router = Router(); // déjà déclaré plus bas
+// GET /api/blindtest/status (doit être après la déclaration de router)
+// ...
 import {
   selectBalancedQuestions,
   selectTestQuestion,
 } from "./blindtestPreparer.js";
 // Imports principaux et initialisation
 import { Router } from "express";
+import {
+  createSection,
+  listSections,
+  joinSection,
+  closeSection,
+} from "./sections.js";
 import Database from "better-sqlite3";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -19,6 +57,127 @@ import {
 } from "./blindtestPreparer.js";
 
 const router = Router();
+// --- API REST sections de blindtest ---
+// Créer une section
+router.post("/section", (req, res) => {
+  const { nom, categorie, sousCategorie, sousCategories, creator, isPrivate } =
+    req.body;
+  // Sécurise le champ sousCategories : tableau ou undefined
+  const sousCats = Array.isArray(sousCategories) ? sousCategories : undefined;
+  const section = createSection({
+    nom,
+    categorie,
+    sousCategorie,
+    sousCategories: sousCats,
+    creator,
+    isPrivate,
+  });
+  if (!section) {
+    return res.status(409).json({
+      error: "Section déjà ouverte pour cette catégorie/sous-catégorie.",
+    });
+  }
+
+  // Notifier tous les participants qu'une nouvelle section est disponible
+  const io = (globalThis as any).io as import("socket.io").Server | undefined;
+  if (io) {
+    io.emit("sections-updated");
+  }
+
+  res.json(section);
+});
+
+// Lister les sections ouvertes
+router.get("/sections", (req, res) => {
+  res.json(listSections());
+});
+
+// Rejoindre une section
+router.post("/section/:id/join", (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const { pseudo } = req.body;
+  joinSection(id, pseudo)
+    .then((section) => {
+      if (!section) {
+        return res
+          .status(404)
+          .json({ error: "Section non trouvée ou fermée." });
+      }
+
+      // Si le blindtest vient de démarrer (section.running = true et questions disponibles)
+      if (section.running && section.questions) {
+        // Utiliser le BlindtestManager pour gérer le blindtest côté serveur
+        const blindtestManager = (globalThis as any).blindtestManager;
+        if (blindtestManager) {
+          const started = blindtestManager.startBlindtest(
+            id,
+            section.questions
+          );
+          if (started) {
+            console.log(
+              `[BLINDTEST] Section ${id} : blindtest démarré automatiquement par BlindtestManager pour ${pseudo}`
+            );
+          } else {
+            console.log(
+              `[BLINDTEST] Section ${id} : blindtest déjà en cours via BlindtestManager`
+            );
+          }
+        }
+
+        // Fallback : Mettre à jour l'état isolé du blindtest
+        setBlindtestState(id, {
+          running: true,
+          questions: section.questions,
+          startedAt: Date.now(),
+          currentIndex: 0,
+        });
+
+        // Émettre l'événement WebSocket spécifique à la section
+        const io = (globalThis as any).io as
+          | import("socket.io").Server
+          | undefined;
+        if (io) {
+          io.emit(`blindtest-status-section-${id}`, {
+            running: true,
+            questions: section.questions,
+            phase: "started",
+            message: "Blindtest démarré automatiquement",
+          });
+        }
+      }
+
+      res.json(section);
+    })
+    .catch((e) => {
+      console.error("[SECTION JOIN ERROR]", e);
+      res
+        .status(500)
+        .json({ error: "Erreur lors de la génération des questions" });
+    });
+});
+
+// Fermer une section
+router.patch("/section/:id/close", (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const section = closeSection(id);
+  if (!section) {
+    return res.status(404).json({ error: "Section non trouvée." });
+  }
+  res.json(section);
+});
+// ...
+// GET /api/blindtest/status (blindtest global - pour compatibilité)
+router.get("/status", (req, res) => {
+  // Pour le blindtest global, on retourne l'état de la première section en cours
+  const runningSection = Array.from(blindtestStates.entries()).find(
+    ([_, state]) => state.running
+  );
+  if (runningSection) {
+    res.json(runningSection[1]);
+  } else {
+    res.json({ running: false, questions: [] });
+  }
+});
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PREPARED_DIR = path.join(__dirname, "../../../data/blindtest_prepared");
@@ -202,6 +361,22 @@ router.post("/init-blindtest-multi", (req, res) => {
         mainAnswer: q.mainAnswer,
       })),
     });
+    // Met à jour l’état courant du blindtest
+    const sectionId = req.body.sectionId || 0; // Section par défaut si non spécifiée
+    setBlindtestState(sectionId, {
+      running: true,
+      questions,
+      startedAt: Date.now(),
+      currentIndex: 0,
+    });
+    // Émettre l’état du blindtest à tous les clients
+    const io = (globalThis as any).io as import("socket.io").Server | undefined;
+    if (io) {
+      io.emit(`blindtest-status-section-${sectionId}`, {
+        running: true,
+        questions,
+      });
+    }
     res.json({ success: true, questions });
   } catch (e) {
     console.error("[DEBUG] /init-blindtest-multi ERROR", e);
@@ -749,6 +924,7 @@ router.post("/start-prepared", (req, res) => {
 // ...imports, router, __dirname déjà déclarés plus haut...
 const dbPath = path.join(__dirname, "../../../data/grid.db");
 const db = new Database(dbPath, { readonly: true });
+const dbWrite = new Database(dbPath); // Instance en écriture pour les CRUD operations
 
 // GET /api/blindtest/random
 router.get("/random", (req, res) => {
@@ -769,10 +945,369 @@ router.get("/random", (req, res) => {
   res.json(result);
 });
 
-export default router;
-// --- ROUTE MEDIA BLINDTEST ---
-// ...imports déjà déclarés plus haut...
+// === CRUD QUESTIONS BLINDTEST ===
 
+// GET /api/blindtest/questions - Récupérer les questions par catégorie/sous-catégorie
+router.get("/questions", (req, res) => {
+  try {
+    const { category, subcategory } = req.query;
+
+    if (!category || !subcategory) {
+      return res
+        .status(400)
+        .json({ error: "Catégorie et sous-catégorie requises" });
+    }
+
+    const rows = dbWrite
+      .prepare(
+        `SELECT id, answers, images, poster, youtubeLinks, category, subcategory 
+         FROM blindtest_questions 
+         WHERE category = ? AND subcategory = ? 
+         ORDER BY id DESC`
+      )
+      .all(category, subcategory);
+
+    const questions = rows.map((row: any) => ({
+      ...row,
+      answers: JSON.parse(row.answers || "[]"),
+      images: JSON.parse(row.images || "[]"),
+      youtubeLinks: JSON.parse(row.youtubeLinks || "[]"),
+    }));
+
+    res.json(questions);
+  } catch (e) {
+    console.error("Erreur lors de la récupération des questions:", e);
+    res
+      .status(500)
+      .json({ error: "Erreur lors de la récupération des questions" });
+  }
+});
+
+// GET /api/blindtest/questions/:id - Récupérer une question spécifique
+router.get("/questions/:id", (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const row = dbWrite
+      .prepare(
+        `SELECT id, answers, images, poster, youtubeLinks, category, subcategory 
+         FROM blindtest_questions 
+         WHERE id = ?`
+      )
+      .get(id);
+
+    if (!row) {
+      return res.status(404).json({ error: "Question introuvable" });
+    }
+
+    const question = {
+      ...row,
+      answers: JSON.parse((row as any).answers || "[]"),
+      images: JSON.parse((row as any).images || "[]"),
+      youtubeLinks: JSON.parse((row as any).youtubeLinks || "[]"),
+    };
+
+    res.json(question);
+  } catch (e) {
+    console.error("Erreur lors de la récupération de la question:", e);
+    res
+      .status(500)
+      .json({ error: "Erreur lors de la récupération de la question" });
+  }
+});
+
+// POST /api/blindtest/questions - Créer une nouvelle question
+router.post("/questions", (req, res) => {
+  try {
+    const { answers, images, poster, youtubeLinks, category, subcategory } =
+      req.body;
+
+    if (!answers || !Array.isArray(answers) || answers.length === 0) {
+      return res
+        .status(400)
+        .json({ error: "Au moins une réponse est requise" });
+    }
+
+    if (!images || !Array.isArray(images)) {
+      return res.status(400).json({ error: "Images requises (tableau)" });
+    }
+
+    if (!poster || typeof poster !== "string") {
+      return res.status(400).json({ error: "Poster requis" });
+    }
+
+    if (!category || !subcategory) {
+      return res
+        .status(400)
+        .json({ error: "Catégorie et sous-catégorie requises" });
+    }
+
+    const insert = dbWrite.prepare(
+      `INSERT INTO blindtest_questions (answers, images, poster, youtubeLinks, category, subcategory) 
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+
+    const result = insert.run(
+      JSON.stringify(answers),
+      JSON.stringify(images),
+      poster,
+      JSON.stringify(youtubeLinks || []),
+      category,
+      subcategory
+    );
+
+    res.status(201).json({
+      id: result.lastInsertRowid,
+      message: "Question créée avec succès",
+    });
+  } catch (e) {
+    console.error("Erreur lors de la création de la question:", e);
+    res
+      .status(500)
+      .json({ error: "Erreur lors de la création de la question" });
+  }
+});
+
+// PUT /api/blindtest/questions/:id - Modifier une question
+router.put("/questions/:id", (req, res) => {
+  try {
+    const { id } = req.params;
+    const { answers, images, poster, youtubeLinks, category, subcategory } =
+      req.body;
+
+    // Vérifier que la question existe
+    const existingQuestion = dbWrite
+      .prepare("SELECT id FROM blindtest_questions WHERE id = ?")
+      .get(id);
+
+    if (!existingQuestion) {
+      return res.status(404).json({ error: "Question introuvable" });
+    }
+
+    // Construire la requête de mise à jour dynamiquement
+    const updateFields: string[] = [];
+    const updateValues: any[] = [];
+
+    if (answers && Array.isArray(answers)) {
+      updateFields.push("answers = ?");
+      updateValues.push(JSON.stringify(answers));
+    }
+
+    if (images && Array.isArray(images)) {
+      updateFields.push("images = ?");
+      updateValues.push(JSON.stringify(images));
+    }
+
+    if (poster && typeof poster === "string") {
+      updateFields.push("poster = ?");
+      updateValues.push(poster);
+    }
+
+    if (youtubeLinks && Array.isArray(youtubeLinks)) {
+      updateFields.push("youtubeLinks = ?");
+      updateValues.push(JSON.stringify(youtubeLinks));
+    }
+
+    if (category && typeof category === "string") {
+      updateFields.push("category = ?");
+      updateValues.push(category);
+    }
+
+    if (subcategory && typeof subcategory === "string") {
+      updateFields.push("subcategory = ?");
+      updateValues.push(subcategory);
+    }
+
+    if (updateFields.length === 0) {
+      return res.status(400).json({ error: "Aucun champ à mettre à jour" });
+    }
+
+    updateValues.push(id);
+
+    const update = dbWrite.prepare(
+      `UPDATE blindtest_questions SET ${updateFields.join(", ")} WHERE id = ?`
+    );
+
+    update.run(...updateValues);
+
+    res.json({ message: "Question mise à jour avec succès" });
+  } catch (e) {
+    console.error("Erreur lors de la mise à jour de la question:", e);
+    res
+      .status(500)
+      .json({ error: "Erreur lors de la mise à jour de la question" });
+  }
+});
+
+// DELETE /api/blindtest/questions/:id - Supprimer une question
+router.delete("/questions/:id", (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const deleteStmt = dbWrite.prepare(
+      "DELETE FROM blindtest_questions WHERE id = ?"
+    );
+    const result = deleteStmt.run(id);
+
+    if (result.changes === 0) {
+      return res.status(404).json({ error: "Question introuvable" });
+    }
+
+    res.json({ message: "Question supprimée avec succès" });
+  } catch (e) {
+    console.error("Erreur lors de la suppression de la question:", e);
+    res
+      .status(500)
+      .json({ error: "Erreur lors de la suppression de la question" });
+  }
+});
+
+// --- API REST : démarrer un blindtest pour une section ---
+// POST /api/blindtest/section/:id/start
+router.post("/section/:id/start", (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  // Récupérer la section
+  const section = listSections().find((s) => s.id === id);
+  if (!section) {
+    return res.status(404).json({ error: "Section non trouvée" });
+  }
+  // Sélectionne les questions pour toutes les sous-catégories sélectionnées
+  try {
+    const { selectBalancedQuestions } = require("./blindtestPreparer.js");
+    const questions = selectBalancedQuestions(
+      section.categorie,
+      section.sousCategories
+    );
+    section.questions = questions;
+    section.running = true;
+    // Isoler l'état du blindtest par section
+    setBlindtestState(id, {
+      running: true,
+      questions,
+      startedAt: Date.now(),
+      currentIndex: 0,
+    });
+    // Synchronisation WebSocket : événement spécifique à la section
+    const io = (globalThis as any).io as import("socket.io").Server | undefined;
+    if (io) {
+      io.emit(`blindtest-status-section-${id}`, { running: true, questions });
+    }
+    res.json({ success: true, questions });
+  } catch (e) {
+    res
+      .status(500)
+      .json({ error: "Erreur lors de la génération des questions" });
+  }
+});
+
+// --- API REST : récupérer l'état/questions d'une section ---
+// GET /api/blindtest/section/:id/status
+router.get("/section/:id/status", (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const section = listSections().find((s) => s.id === id);
+  if (!section) {
+    return res.status(404).json({ error: "Section non trouvée" });
+  }
+  // Utiliser l'état isolé par section comme source de vérité
+  const blindtestState = getBlindtestState(id);
+
+  // Vérifier si le BlindtestManager a des informations plus récentes
+  const blindtestManager = (globalThis as any).blindtestManager;
+  let managerState = null;
+  if (blindtestManager) {
+    managerState = blindtestManager.getState(id);
+  }
+
+  // Synchroniser l'objet section avec l'état le plus récent
+  if (managerState && managerState.isRunning) {
+    section.running = true;
+    section.questions = managerState.questions;
+
+    res.json({
+      running: true,
+      questions: managerState.questions,
+      startedAt: managerState.startedAt,
+      currentIndex: managerState.currentIndex,
+      phase: managerState.phase,
+      timer: managerState.timer,
+      isNewlyStarted:
+        managerState.startedAt && Date.now() - managerState.startedAt < 10000,
+      isManaged: true, // Indique que c'est géré par le BlindtestManager
+      section: {
+        id: section.id,
+        nom: section.nom,
+        categorie: section.categorie,
+        participants: section.participants,
+      },
+    });
+  } else {
+    // Fallback vers l'ancien système
+    section.running = blindtestState.running;
+    section.questions = blindtestState.questions;
+
+    res.json({
+      running: blindtestState.running,
+      questions: blindtestState.questions,
+      startedAt: blindtestState.startedAt,
+      currentIndex: blindtestState.currentIndex || 0,
+      isNewlyStarted:
+        blindtestState.startedAt &&
+        Date.now() - blindtestState.startedAt < 10000,
+      isManaged: false, // Indique que c'est l'ancien système
+      section: {
+        id: section.id,
+        nom: section.nom,
+        categorie: section.categorie,
+        participants: section.participants,
+      },
+    });
+  }
+});
+
+// --- API REST : gestion des leaderboards par section ---
+// GET /api/blindtest/section/:id/leaderboard
+router.get("/section/:id/leaderboard", (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const section = listSections().find((s) => s.id === id);
+  if (!section) {
+    return res.status(404).json({ error: "Section non trouvée" });
+  }
+
+  // Récupérer le leaderboard depuis le serveur principal (via import)
+  const sectionStates = (globalThis as any).sectionBlindtestStates;
+  const sectionState = sectionStates?.get(id);
+
+  if (sectionState) {
+    res.json({
+      leaderboard: sectionState.leaderboard || {},
+      currentWinners: sectionState.currentWinners || [],
+    });
+  } else {
+    res.json({ leaderboard: {}, currentWinners: [] });
+  }
+});
+
+// POST /api/blindtest/section/:id/leaderboard/reset
+router.post("/section/:id/leaderboard/reset", (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const section = listSections().find((s) => s.id === id);
+  if (!section) {
+    return res.status(404).json({ error: "Section non trouvée" });
+  }
+
+  // Réinitialiser le leaderboard de la section via WebSocket
+  const io = (globalThis as any).io as import("socket.io").Server | undefined;
+  if (io) {
+    io.emit(`reset-leaderboard-section-${id}`, { sectionId: id });
+  }
+
+  res.json({
+    success: true,
+    message: "Leaderboard de la section réinitialisé",
+  });
+});
+
+// --- UTILITAIRES POUR LES MÉDIAS ---
 // Utilitaire pour tirer au hasard dans un tableau
 function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
@@ -793,6 +1328,22 @@ router.use(
   "/cache",
   express.static(path.join(__dirname, "../../../data/blindtest_cache"))
 );
+
+// Map globale pour les IDs opaques des médias (évite de révéler les noms de fichiers)
+if (!(global as any).mediaMap) {
+  (global as any).mediaMap = new Map<string, string>();
+}
+
+// Fonction pour générer un ID opaque et l'associer à un chemin de fichier
+function generateOpaqueMediaId(filePath: string): string {
+  const mediaMap = (global as any).mediaMap;
+  const opaqueId = crypto
+    .createHash("md5")
+    .update(filePath + Date.now())
+    .digest("hex");
+  mediaMap.set(opaqueId, filePath);
+  return opaqueId;
+}
 
 // GET /api/blindtest/media/:id
 router.get("/media/:id", async (req, res) => {
@@ -848,14 +1399,20 @@ router.get("/media/:id", async (req, res) => {
     if (mode === "image" && images.length > 0) {
       const img = pickRandom(images);
       console.log(`[Blindtest] Image tirée:`, img);
-      return res.json({ type: "image", url: img, poster, answers });
+      // Générer un ID opaque pour l'image aussi (masquer l'URL originale)
+      const opaqueId = generateOpaqueMediaId(img);
+      const secureUrl = `/api/blindtest/secure-media/${opaqueId}`;
+      return res.json({ type: "image", url: secureUrl, poster, answers });
     }
 
     if (youtubeLinks.length === 0) {
       if (images.length > 0) {
         const img = pickRandom(images);
         console.log(`[Blindtest] Fallback image:`, img);
-        return res.json({ type: "image", url: img, poster, answers });
+        // Générer un ID opaque pour l'image de fallback aussi
+        const opaqueId = generateOpaqueMediaId(img);
+        const secureUrl = `/api/blindtest/secure-media/${opaqueId}`;
+        return res.json({ type: "image", url: secureUrl, poster, answers });
       }
       console.log(
         `[Blindtest] Aucun média disponible pour question ${questionId}`
@@ -890,10 +1447,11 @@ router.get("/media/:id", async (req, res) => {
     const videoDir = path.join(__dirname, "../../../data/blindtest_videos");
     const fullVideoFile = path.join(videoDir, `${videoHash}.mp4`);
     if (fs.existsSync(cachedFile)) {
-      // Utiliser l'extrait déjà généré
-      const fileUrl = `/api/blindtest/cache/${path.basename(cachedFile)}`;
+      // Utiliser l'extrait déjà généré avec ID opaque
+      const opaqueId = generateOpaqueMediaId(cachedFile);
+      const fileUrl = `/api/blindtest/secure-media/${opaqueId}`;
       console.log(
-        `[Blindtest][CACHE] Utilisation du média déjà extrait:`,
+        `[Blindtest][CACHE] Utilisation du média déjà extrait avec ID opaque:`,
         fileUrl
       );
       return res.json({ type: mediaType, url: fileUrl, poster, answers });
@@ -1017,8 +1575,10 @@ router.get("/media/:id", async (req, res) => {
             e
           );
         }
-        const fileUrl = `/api/blindtest/cache/${path.basename(cachedFile)}`;
-        console.log(`[Blindtest] Fichier généré:`, fileUrl);
+        // Générer un ID opaque pour masquer le nom de fichier
+        const opaqueId = generateOpaqueMediaId(cachedFile);
+        const fileUrl = `/api/blindtest/secure-media/${opaqueId}`;
+        console.log(`[Blindtest] Fichier généré avec ID opaque:`, fileUrl);
         res.json({ type: mediaType, url: fileUrl, poster, answers });
         setTimeout(() => {
           fs.unlink(tempFile, () => {});
@@ -1030,3 +1590,43 @@ router.get("/media/:id", async (req, res) => {
     res.status(500).json({ error: "Erreur serveur", details: e.message });
   }
 });
+
+// --- Route pour servir les médias avec ID opaque (masque les noms de fichiers) ---
+router.get("/secure-media/:id", (req, res) => {
+  try {
+    const mediaId = req.params.id;
+    const mediaMap = (global as any).mediaMap;
+
+    if (!mediaMap || !mediaMap.has(mediaId)) {
+      return res.status(404).json({ error: "Média introuvable" });
+    }
+
+    const filePath = mediaMap.get(mediaId);
+
+    // Si c'est une URL (image externe), faire un redirect
+    if (filePath.startsWith("http://") || filePath.startsWith("https://")) {
+      return res.redirect(filePath);
+    }
+
+    // Si c'est un fichier local, le servir
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: "Fichier média introuvable" });
+    }
+
+    // Déterminer le type MIME selon l'extension
+    const ext = path.extname(filePath).toLowerCase();
+    let contentType = "application/octet-stream";
+    if (ext === ".mp3") contentType = "audio/mpeg";
+    else if (ext === ".mp4") contentType = "video/mp4";
+    else if (ext === ".jpg" || ext === ".jpeg") contentType = "image/jpeg";
+    else if (ext === ".png") contentType = "image/png";
+
+    res.setHeader("Content-Type", contentType);
+    res.sendFile(path.resolve(filePath));
+  } catch (e) {
+    console.error("[Blindtest] Erreur lors du service du média sécurisé:", e);
+    res.status(500).json({ error: "Erreur serveur" });
+  }
+});
+
+export default router;

@@ -22,6 +22,7 @@ import { TwitchBot } from "./twitch/twitchBot.js";
 import { fileURLToPath } from "url";
 import { setupBlindtestLockSync } from "./twitch/twitchBot.js";
 import blindtestApi from "./blindtest/api-blindtest.js";
+import BlindtestManager from "./blindtest/blindtestManager.js";
 import fetch from "node-fetch";
 import { checkBlindtestAnswer } from "./blindtest/blindtestUtils.js";
 
@@ -77,113 +78,313 @@ app.use("/api/blindtest", blindtestApi);
 const twitchBot = new TwitchBot(io);
 setupBlindtestLockSync(io, twitchBot);
 
+// --- Interface pour l'état du blindtest par section ---
+interface SectionLeaderboard {
+  [username: string]: number;
+}
+
+interface SectionBlindtestState {
+  leaderboard: SectionLeaderboard;
+  currentWinners: string[];
+  answers: string[];
+  answer: string;
+}
+
+// Map pour stocker l'état du blindtest par section
+const sectionBlindtestStates = new Map<number, SectionBlindtestState>();
+
+// Exposer globalement pour l'API
+(globalThis as any).sectionBlindtestStates = sectionBlindtestStates;
+
+// Créer le gestionnaire de blindtest
+const blindtestManager = new BlindtestManager(io);
+(globalThis as any).blindtestManager = blindtestManager;
+
+// Fonction helper pour obtenir l'état d'une section
+function getSectionState(sectionId: number): SectionBlindtestState {
+  if (!sectionBlindtestStates.has(sectionId)) {
+    sectionBlindtestStates.set(sectionId, {
+      leaderboard: {},
+      currentWinners: [],
+      answers: [],
+      answer: "",
+    });
+  }
+  return sectionBlindtestStates.get(sectionId)!;
+}
+
+// Fonction helper pour émettre des événements spécifiques à une section
+function emitToSection(sectionId: number, event: string, data: any) {
+  io.emit(`${event}-section-${sectionId}`, data);
+}
+
+// Fonction exportée pour réinitialiser les gagnants de la question courante
+export function resetCurrentWinners(sectionId: number) {
+  const sectionState = getSectionState(sectionId);
+  console.log(
+    `[BLINDTEST][SYNC] 🔄 Réinitialisation currentWinners section ${sectionId} (avant: ${sectionState.currentWinners})`
+  );
+  sectionState.currentWinners = [];
+
+  // Rétrocompatibilité pour section par défaut
+  if (sectionId === 0) {
+    twitchBot.blindtestCurrentWinners = [];
+  }
+
+  console.log(
+    `[BLINDTEST][SYNC] ✅ currentWinners section ${sectionId} réinitialisés`
+  );
+}
+
+// Fonction pour réinitialiser le leaderboard d'une section (nouveau blindtest)
+export function resetSectionLeaderboard(sectionId: number): void {
+  const sectionState = getSectionState(sectionId);
+  const beforeScores = { ...sectionState.leaderboard };
+
+  sectionState.leaderboard = {};
+  sectionState.currentWinners = [];
+
+  console.log(
+    `[BLINDTEST][SYNC] 🔄 Réinitialisation leaderboard section ${sectionId} (avant: ${JSON.stringify(
+      beforeScores
+    )})`
+  );
+  console.log(
+    `[BLINDTEST][SYNC] ✅ leaderboard section ${sectionId} réinitialisé`
+  );
+}
+
+// Fonction pour récupérer le leaderboard d'une section
+export function getSectionLeaderboard(sectionId: number): {
+  [username: string]: number;
+} {
+  const sectionState = getSectionState(sectionId);
+  return { ...sectionState.leaderboard };
+}
+
 // --- Blindtest : synchronisation de la réponse attendue ---
 // --- Synchronisation blindtest : la gestion du verrouillage est maintenant assurée par setupBlindtestLockSync ---
 io.on("connection", (socket) => {
-  // Réinitialisation du leaderboard global sur demande du client
-  socket.on("reset-leaderboard", () => {
-    twitchBot.blindtestLeaderboard = {};
-    io.emit("blindtest-leaderboard", { leaderboard: {} });
-    console.log("[BLINDTEST][RESET] Leaderboard réinitialisé par un client.");
+  // Réinitialisation du leaderboard d'une section spécifique
+  socket.on("reset-leaderboard", ({ sectionId = 0 }) => {
+    const sectionState = getSectionState(sectionId);
+    sectionState.leaderboard = {};
+    // Aussi nettoyer le leaderboard global pour rétrocompatibilité
+    if (sectionId === 0) {
+      twitchBot.blindtestLeaderboard = {};
+    }
+    emitToSection(sectionId, "blindtest-leaderboard", { leaderboard: {} });
+    console.log(
+      `[BLINDTEST][RESET] Leaderboard section ${sectionId} réinitialisé par un client.`
+    );
   });
   // Attribution de points aux viewers pour le blindtest (points de participation)
-  socket.on("blindtest-points", ({ user, points }) => {
+  socket.on("blindtest-points", ({ user, points, sectionId = 0 }) => {
     // Ici, on peut loguer ou brancher une API externe si besoin
-    console.log(`[BLINDTEST] +${points} points pour ${user}`);
+    console.log(
+      `[BLINDTEST] +${points} points pour ${user} dans section ${sectionId}`
+    );
   });
 
   // Synchronisation de la question courante (frontend → backend)
   socket.on("blindtest-current-question", (data) => {
-    // data: { index, type, answers, category }
+    // data: { index, type, answers, category, sectionId }
+    const { sectionId = 0 } = data;
+    const sectionState = getSectionState(sectionId);
+
+    console.log(`[SERVER] 🔄 SYNC QUESTION Section ${sectionId}:`, {
+      index: data.index,
+      answers: data.answers,
+      category: data.category,
+    });
+
     if (Array.isArray(data.answers)) {
-      twitchBot.blindtestAnswers = data.answers;
-      twitchBot.blindtestAnswer = data.answers[0] || "";
+      sectionState.answers = data.answers;
+      sectionState.answer = data.answers[0] || "";
+      // Rétrocompatibilité pour section par défaut
+      if (sectionId === 0) {
+        twitchBot.blindtestAnswers = data.answers;
+        twitchBot.blindtestAnswer = data.answers[0] || "";
+      }
     } else if (typeof data.answers === "string") {
-      twitchBot.blindtestAnswers = [data.answers];
-      twitchBot.blindtestAnswer = data.answers;
+      sectionState.answers = [data.answers];
+      sectionState.answer = data.answers;
+      // Rétrocompatibilité pour section par défaut
+      if (sectionId === 0) {
+        twitchBot.blindtestAnswers = [data.answers];
+        twitchBot.blindtestAnswer = data.answers;
+      }
     } else {
-      twitchBot.blindtestAnswers = [];
-      twitchBot.blindtestAnswer = "";
+      sectionState.answers = [];
+      sectionState.answer = "";
+      // Rétrocompatibilité pour section par défaut
+      if (sectionId === 0) {
+        twitchBot.blindtestAnswers = [];
+        twitchBot.blindtestAnswer = "";
+      }
     }
-    twitchBot.blindtestCurrentWinners = [];
+    sectionState.currentWinners = [];
+    // Rétrocompatibilité pour section par défaut
+    if (sectionId === 0) {
+      twitchBot.blindtestCurrentWinners = [];
+    }
     // Optionnel : log pour debug
     console.log(
-      `[BLINDTEST][SYNC] Question courante synchronisée. Réponses attendues:`,
-      twitchBot.blindtestAnswers
+      `[BLINDTEST][SYNC] Question section ${sectionId} synchronisée. Réponses attendues:`,
+      sectionState.answers
     );
-    // Émet un événement de début de blindtest (verrouille le pseudo)
-    io.emit("blindtest-start");
+    // Émet un événement de début de blindtest spécifique à la section
+    emitToSection(sectionId, "blindtest-start", {});
   });
 
-  // Liste des pseudos déjà connectés sur cette socket
-  let participantPseudo: string | null = null;
+  // Liste des pseudos déjà connectés sur cette socket par section
+  const participantPseudos = new Map<number, string>();
 
   // Écoute l'événement participant-join (émis dès validation du pseudo)
-  socket.on("participant-join", ({ pseudo }) => {
-    if (!participantPseudo && pseudo) {
-      participantPseudo = pseudo;
-      io.emit("participant-connected", { pseudo });
-      console.log(`[BLINDTEST][CONNEXION] Participant connecté : ${pseudo}`);
+  socket.on("participant-join", ({ pseudo, sectionId = 0 }) => {
+    if (!participantPseudos.has(sectionId) && pseudo) {
+      participantPseudos.set(sectionId, pseudo);
+      emitToSection(sectionId, "participant-connected", { pseudo });
+      console.log(
+        `[BLINDTEST][CONNEXION] Participant connecté section ${sectionId} : ${pseudo}`
+      );
     }
   });
 
-  socket.on("blindtest-answer", ({ user, answer }) => {
-    console.log(`[BLINDTEST][REPONSE] ${user} a répondu : ${answer}`);
-    // Validation mutualisée avec Twitch
-    const answersArray = Array.isArray(twitchBot.blindtestAnswers)
-      ? twitchBot.blindtestAnswers
-      : twitchBot.blindtestAnswer
-      ? [twitchBot.blindtestAnswer]
-      : [];
-    if (!twitchBot.blindtestLeaderboard) twitchBot.blindtestLeaderboard = {};
-    if (!twitchBot.blindtestCurrentWinners)
-      twitchBot.blindtestCurrentWinners = [];
+  socket.on("blindtest-answer", ({ user, answer, sectionId = 0 }) => {
+    console.log(
+      `[BLINDTEST][REPONSE] 📥 RÉCEPTION - ${user} a répondu : "${answer}" dans section ${sectionId}`
+    );
+
+    const sectionState = getSectionState(sectionId);
+    console.log(`[BLINDTEST][REPONSE] État section ${sectionId}:`, {
+      answers: sectionState.answers,
+      currentWinners: sectionState.currentWinners,
+      leaderboard: sectionState.leaderboard,
+    });
+
+    // Récupérer les réponses directement du BlindtestManager
+    let answersArray = blindtestManager.getCurrentAnswers(sectionId);
+
+    // Fallback pour la rétrocompatibilité avec la section 0 (ancien système)
+    if (answersArray.length === 0 && sectionId === 0) {
+      if (Array.isArray(twitchBot.blindtestAnswers)) {
+        answersArray = twitchBot.blindtestAnswers;
+      } else if (twitchBot.blindtestAnswer) {
+        answersArray = [twitchBot.blindtestAnswer];
+      }
+    }
+
+    console.log(
+      `[BLINDTEST][REPONSE] 🔍 VÉRIFICATION - Réponses attendues:`,
+      answersArray
+    );
+    console.log(
+      `[BLINDTEST][REPONSE] 📋 SOURCE - BlindtestManager pour section ${sectionId}:`,
+      blindtestManager.getCurrentAnswers(sectionId)
+    );
+
     // Vérifier si le blindtest est verrouillé (plus de réponses acceptées)
     if (twitchBot.isBlindtestLocked && twitchBot.isBlindtestLocked()) {
-      socket.emit("blindtest-locked", {});
+      console.log(
+        `[BLINDTEST][REPONSE] 🔒 Blindtest verrouillé pour section ${sectionId}`
+      );
+      socket.emit(`blindtest-locked-section-${sectionId}`, {});
       return;
     }
+
     const result = checkBlindtestAnswer(
       answer,
       answersArray,
-      twitchBot.blindtestCurrentWinners
+      sectionState.currentWinners
     );
+
+    console.log(`[BLINDTEST][REPONSE] ✅ RÉSULTAT VÉRIFICATION:`, {
+      user,
+      answer,
+      isGood: result.isGood,
+      points: result.points,
+      alreadyWon: sectionState.currentWinners.includes(user),
+    });
+
     if (answersArray.length && result.isGood) {
       // Si déjà dans les 5 premiers, ignorer
-      if (twitchBot.blindtestCurrentWinners.includes(user)) return;
-      // Mettre à jour le leaderboard global
-      twitchBot.blindtestLeaderboard[user] =
-        (twitchBot.blindtestLeaderboard[user] || 0) + result.points;
-      twitchBot.blindtestCurrentWinners.push(user);
-      // Émettre l'événement Socket.io pour le frontend (classement)
-      io.emit("blindtest-points", {
+      if (sectionState.currentWinners.includes(user)) {
+        console.log(
+          `[BLINDTEST][REPONSE] ❌ ${user} a déjà gagné pour cette question`
+        );
+        return;
+      }
+
+      console.log(
+        `[BLINDTEST][REPONSE] 🎯 BONNE RÉPONSE ! ${user} gagne ${result.points} points`
+      );
+
+      // Mettre à jour le leaderboard de la section
+      const oldScore = sectionState.leaderboard[user] || 0;
+      sectionState.leaderboard[user] = oldScore + result.points;
+      sectionState.currentWinners.push(user);
+
+      console.log(
+        `[BLINDTEST][REPONSE] 📈 SCORE MIS À JOUR - ${user}: ${oldScore} → ${sectionState.leaderboard[user]} (+${result.points})`
+      );
+      console.log(
+        `[BLINDTEST][REPONSE] 🏆 Gagnants actuels:`,
+        sectionState.currentWinners
+      );
+
+      // Aussi mettre à jour le leaderboard global pour rétrocompatibilité (section 0 seulement)
+      if (sectionId === 0) {
+        if (!twitchBot.blindtestLeaderboard)
+          twitchBot.blindtestLeaderboard = {};
+        if (!twitchBot.blindtestCurrentWinners)
+          twitchBot.blindtestCurrentWinners = [];
+        twitchBot.blindtestLeaderboard[user] =
+          (twitchBot.blindtestLeaderboard[user] || 0) + result.points;
+        twitchBot.blindtestCurrentWinners.push(user);
+      }
+
+      // Émettre les événements spécifiques à la section
+      console.log(
+        `[BLINDTEST][REPONSE] 📤 ÉMISSION ÉVÉNEMENTS pour section ${sectionId}`
+      );
+
+      emitToSection(sectionId, "blindtest-points", {
         user,
         points: result.points,
       });
-      io.emit("blindtest-leaderboard", {
-        leaderboard: twitchBot.blindtestLeaderboard,
+      console.log(`[BLINDTEST][REPONSE] ✅ Événement blindtest-points émis`);
+
+      emitToSection(sectionId, "blindtest-leaderboard", {
+        leaderboard: sectionState.leaderboard,
       });
-      io.emit("blindtest-good-answer", {
-        user,
-        answer,
-      });
+      console.log(
+        `[BLINDTEST][REPONSE] ✅ Événement blindtest-leaderboard émis:`,
+        sectionState.leaderboard
+      );
+
+      emitToSection(sectionId, "blindtest-good-answer", { user, answer });
+      console.log(
+        `[BLINDTEST][REPONSE] ✅ Événement blindtest-good-answer émis`
+      );
+
       // Si 5 gagnants, bloquer la question automatiquement
-      if (twitchBot.blindtestCurrentWinners.length >= 5) {
+      if (sectionState.currentWinners.length >= 5) {
         if (typeof twitchBot.lockBlindtest === "function") {
           twitchBot.lockBlindtest();
         } else {
           // Fallback : verrouillage manuel si la méthode n'existe pas
           twitchBot.isBlindtestLocked = () => true;
-          if (io) io.emit("blindtest-lock");
+          emitToSection(sectionId, "blindtest-lock", {});
         }
       }
     } else if (answersArray.length) {
       // Réponse incorrecte : notifier le participant (optionnel)
-      socket.emit("blindtest-bad-answer", {});
+      socket.emit(`blindtest-bad-answer-section-${sectionId}`, {});
     }
   });
 
-  socket.on("blindtest-new-question", async () => {
+  socket.on("blindtest-new-question", async ({ sectionId = 0 }) => {
     // 1. Récupérer une question aléatoire (pour obtenir un id)
     const res = await fetch("http://localhost:3000/api/blindtest/random");
     if (!res.ok) return;
@@ -197,25 +398,58 @@ io.on("connection", (socket) => {
     // Ajouter les infos de réponse et catégorie
     question.answer = questionMeta.answer;
     if (questionMeta.poster) question.poster = questionMeta.poster;
-    // Si c'est la première question d'un nouveau blindtest, reset le leaderboard
-    if (
-      !twitchBot.blindtestLeaderboard ||
-      Object.keys(twitchBot.blindtestLeaderboard).length > 0
-    ) {
-      twitchBot.blindtestLeaderboard = {};
+
+    const sectionState = getSectionState(sectionId);
+
+    // Si c'est la première question d'un nouveau blindtest, reset le leaderboard de la section
+    if (Object.keys(sectionState.leaderboard).length > 0) {
+      sectionState.leaderboard = {};
       console.log(
-        "[BLINDTEST][RESET] Leaderboard réinitialisé pour un nouveau blindtest."
+        `[BLINDTEST][RESET] Leaderboard section ${sectionId} réinitialisé pour un nouveau blindtest.`
       );
     }
-    twitchBot.blindtestAnswer = question.answer;
+
+    sectionState.answer = question.answer;
+    sectionState.currentWinners = [];
+
+    // Rétrocompatibilité pour section par défaut
+    if (sectionId === 0) {
+      if (
+        !twitchBot.blindtestLeaderboard ||
+        Object.keys(twitchBot.blindtestLeaderboard).length > 0
+      ) {
+        twitchBot.blindtestLeaderboard = {};
+        console.log(
+          "[BLINDTEST][RESET] Leaderboard global réinitialisé pour un nouveau blindtest."
+        );
+      }
+      twitchBot.blindtestAnswer = question.answer;
+      twitchBot.blindtestCurrentWinners = [];
+    }
+
     console.log(
-      `[BLINDTEST][SYNC] Nouvelle question : réponse attendue = '${question.answer}'`
+      `[BLINDTEST][SYNC] Nouvelle question section ${sectionId} : réponse attendue = '${question.answer}'`
     );
-    twitchBot.blindtestCurrentWinners = [];
-    // Émettre la question à tous les clients connectés (broadcast)
-    io.emit("blindtest-question", question);
-    // Émet un événement de fin de blindtest (déverrouille le pseudo)
-    io.emit("blindtest-end");
+
+    // Émettre la question spécifiquement à la section
+    emitToSection(sectionId, "blindtest-question", question);
+    // Émet un événement de fin de blindtest (déverrouille le pseudo) pour la section
+    emitToSection(sectionId, "blindtest-end", {});
+  });
+
+  // Heartbeat pour tracker l'activité des participants
+  socket.on("participant-heartbeat", ({ pseudo, sectionId = 0 }) => {
+    if (pseudo && sectionId !== undefined) {
+      import("./blindtest/sections.js").then(
+        ({ updateParticipantActivity }) => {
+          const updated = updateParticipantActivity(sectionId, pseudo);
+          if (updated) {
+            // Optionnel: log seulement en mode debug
+            // console.log(`[HEARTBEAT] ${pseudo} actif dans section ${sectionId}`);
+          }
+        }
+      );
+    }
   });
 });
 

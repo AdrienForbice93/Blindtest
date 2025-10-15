@@ -162,6 +162,8 @@ export class TwitchBot {
 
 // --- Synchronisation du verrouillage blindtest (frontend -> backend) ---
 let blindtestLocked = false;
+// Map pour stocker l'état de verrouillage par section
+let sectionBlindtestLocks: Map<number, boolean> | null = null;
 
 /**
  * Configure la synchronisation du verrouillage du blindtest via Socket.io
@@ -173,20 +175,43 @@ let blindtestLocked = false;
 export function setupBlindtestLockSync(io: any, botInstance: any) {
   if (!io) return;
   io.on("connection", (socket: any) => {
+    // Gestion du verrouillage global (rétrocompatibilité)
     socket.on("blindtest-lock", () => {
       blindtestLocked = true;
       if (botInstance) botInstance.isBlindtestLocked = () => true;
       console.log(
-        "[BLINDTEST][SYNC] blindtestLocked = true (verrouillé par le front)"
+        "[BLINDTEST][SYNC] blindtestLocked = true (verrouillé par le front - global)"
       );
     });
     socket.on("blindtest-unlock", () => {
       blindtestLocked = false;
       if (botInstance) botInstance.isBlindtestLocked = () => false;
       console.log(
-        "[BLINDTEST][SYNC] blindtestLocked = false (déverrouillé par le front)"
+        "[BLINDTEST][SYNC] blindtestLocked = false (déverrouillé par le front - global)"
       );
     });
+
+    // Gestion du verrouillage par section
+    socket.on(
+      "blindtest-lock-section",
+      ({ sectionId }: { sectionId: number }) => {
+        if (!sectionBlindtestLocks) sectionBlindtestLocks = new Map();
+        sectionBlindtestLocks.set(sectionId, true);
+        console.log(
+          `[BLINDTEST][SYNC] Section ${sectionId} verrouillée par le front`
+        );
+      }
+    );
+    socket.on(
+      "blindtest-unlock-section",
+      ({ sectionId }: { sectionId: number }) => {
+        if (!sectionBlindtestLocks) sectionBlindtestLocks = new Map();
+        sectionBlindtestLocks.set(sectionId, false);
+        console.log(
+          `[BLINDTEST][SYNC] Section ${sectionId} déverrouillée par le front`
+        );
+      }
+    );
   });
 }
 
@@ -194,4 +219,12 @@ export function setupBlindtestLockSync(io: any, botInstance: any) {
 // si setupBlindtestLockSync n'a pas été appelé retourne false
 export function isBlindtestLocked() {
   return !!blindtestLocked;
+}
+
+// Fonction pour vérifier si une section spécifique est verrouillée
+export function isSectionBlindtestLocked(sectionId: number = 0): boolean {
+  if (sectionId === 0) {
+    return isBlindtestLocked(); // Section par défaut utilise le verrou global
+  }
+  return sectionBlindtestLocks?.get(sectionId) ?? false;
 }

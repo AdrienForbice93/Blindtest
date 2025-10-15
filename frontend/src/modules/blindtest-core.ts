@@ -1,5 +1,7 @@
 // BlindtestCore : gestion complète du blindtest (préchargement, séquence, points, relance)
 
+import { isGlobalBlindtestPaused, addPauseCallback } from "./countdown.js";
+
 // On adapte BlindtestItem pour supporter plusieurs réponses possibles
 export type BlindtestItem = {
   type: "audio" | "image" | "video";
@@ -21,6 +23,52 @@ export class BlindtestCore {
   isAnswerRevealed = false;
   timers: number[] = [];
   hasStarted = false;
+  sectionId: number = 0; // ID de la section pour les événements WebSocket isolés
+  sendWebSocketEvents: boolean = true; // Contrôle l'envoi d'événements WebSocket
+
+  constructor(sectionId: number = 0, sendWebSocketEvents: boolean = true) {
+    this.sectionId = sectionId;
+    this.sendWebSocketEvents = sendWebSocketEvents;
+  }
+
+  /**
+   * Timer qui respecte la pause globale du blindtest
+   */
+  private pausableTimeout(callback: () => void, delay: number): number {
+    let remainingTime = delay;
+    let startTime = Date.now();
+    let timeoutId: number;
+    let pauseStart: number | null = null;
+
+    const tick = () => {
+      if (isGlobalBlindtestPaused()) {
+        // En pause, mémoriser le moment d'entrée en pause
+        if (pauseStart === null) pauseStart = Date.now();
+        timeoutId = window.setTimeout(tick, 200);
+        return;
+      }
+      // Si on sort de pause, ajuster startTime pour ne pas décrémenter le temps restant
+      if (pauseStart !== null) {
+        const pauseDuration = Date.now() - pauseStart;
+        startTime += pauseDuration;
+        pauseStart = null;
+      }
+      // Calculer le temps écoulé depuis le dernier tick
+      const now = Date.now();
+      const elapsed = now - startTime;
+      remainingTime -= elapsed;
+      startTime = now;
+
+      if (remainingTime <= 0) {
+        callback();
+      } else {
+        timeoutId = window.setTimeout(tick, Math.min(remainingTime, 1000));
+      }
+    };
+
+    timeoutId = window.setTimeout(tick, Math.min(remainingTime, 1000));
+    return timeoutId;
+  }
 
   preloadQuestionsAsync(count: number): Promise<BlindtestItem>[] {
     console.log(
@@ -195,6 +243,9 @@ export class BlindtestCore {
   }
 
   async playNextQuestion(count: number, onFinish: () => void) {
+    console.log(
+      `[BlindtestCore.playNextQuestion] APPELÉE - Section ${this.sectionId}, Index ${this.currentIndex}/${count}`
+    );
     if (this.currentIndex >= count) {
       this.showWinner(onFinish);
       return;
@@ -226,18 +277,18 @@ export class BlindtestCore {
         this.currentIndex + 1
       }.`
     );
-    // 30s pour répondre
+    // 30s pour répondre (avec gestion de la pause)
     this.timers.push(
-      window.setTimeout(() => {
+      this.pausableTimeout(() => {
         this.revealAnswer();
         console.log(
           `[Blindtest] Fin des 30s, affichage du poster/réponse pour 10s (question ${
             this.currentIndex + 1
           }).`
         );
-        // 10s d'affichage du poster
+        // 10s d'affichage du poster (avec gestion de la pause)
         this.timers.push(
-          window.setTimeout(() => {
+          this.pausableTimeout(() => {
             this.currentIndex++;
             console.log(
               `[Blindtest] 10s écoulées, passage à la question suivante (${
@@ -254,23 +305,46 @@ export class BlindtestCore {
   showQuestion() {
     const item = this.playlist[this.currentIndex];
     const player = document.getElementById("blindtest-player");
-    console.log("[BlindtestCore.showQuestion] item:", item);
+    console.log(
+      `[BlindtestCore.showQuestion] APPELÉE - Section ${this.sectionId}, Index ${this.currentIndex}, Item:`,
+      item?.answers
+    );
     console.log("[BlindtestCore.showQuestion] player:", player);
-    // Synchronisation backend : déverrouille le blindtest côté serveur
-    try {
-      import("./ws").then(({ ws }) => {
-        ws.emit("blindtest-unlock");
-        ws.emit("blindtest-current-question", {
-          index: this.currentIndex,
-          type: item.type,
-          answers: item.answers,
-          category: item.category,
+
+    // Synchronisation backend : déverrouille le blindtest côté serveur SEULEMENT si autorisé
+    if (this.sendWebSocketEvents) {
+      try {
+        import("./ws").then(({ ws }) => {
+          if (this.sectionId === 0) {
+            // Section par défaut - événements globaux pour rétrocompatibilité
+            ws.emit("blindtest-unlock");
+            ws.emit("blindtest-current-question", {
+              index: this.currentIndex,
+              type: item.type,
+              answers: item.answers,
+              category: item.category,
+            });
+          } else {
+            // Section spécifique - événements isolés
+            ws.emit("blindtest-unlock-section", { sectionId: this.sectionId });
+            ws.emit("blindtest-current-question", {
+              index: this.currentIndex,
+              type: item.type,
+              answers: item.answers,
+              category: item.category,
+              sectionId: this.sectionId,
+            });
+          }
         });
-      });
-    } catch (e) {
-      console.warn(
-        "[BlindtestCore] Impossible d'émettre la question courante au backend:",
-        e
+      } catch (e) {
+        console.warn(
+          "[BlindtestCore] Impossible d'émettre la question courante au backend:",
+          e
+        );
+      }
+    } else {
+      console.log(
+        `[BlindtestCore.showQuestion] Événements WebSocket désactivés pour cette instance (section ${this.sectionId})`
       );
     }
     if (!item || !player) {
@@ -295,8 +369,52 @@ export class BlindtestCore {
       player.innerHTML = `<img src="${item.src}" class="blindtest-media-image" />`;
     } else if (item.type === "audio") {
       player.innerHTML = `<audio controls autoplay src="${item.src}" class="blindtest-media-audio"></audio>`;
+
+      // Ajouter la gestion de la pause globale pour l'audio
+      setTimeout(() => {
+        const audio = player.querySelector("audio") as HTMLAudioElement;
+        if (audio) {
+          const handlePause = () => {
+            if (isGlobalBlindtestPaused()) {
+              audio.pause();
+            } else {
+              audio.play().catch(() => {}); // Ignore les erreurs d'autoplay
+            }
+          };
+
+          // Écouter les changements de pause globale
+          addPauseCallback(handlePause);
+
+          // Appliquer l'état actuel
+          if (isGlobalBlindtestPaused()) {
+            audio.pause();
+          }
+        }
+      }, 100);
     } else if (item.type === "video") {
       player.innerHTML = `<video controls autoplay src="${item.src}" class="blindtest-media-video"></video>`;
+
+      // Ajouter la gestion de la pause globale pour la vidéo
+      setTimeout(() => {
+        const video = player.querySelector("video") as HTMLVideoElement;
+        if (video) {
+          const handlePause = () => {
+            if (isGlobalBlindtestPaused()) {
+              video.pause();
+            } else {
+              video.play().catch(() => {}); // Ignore les erreurs d'autoplay
+            }
+          };
+
+          // Écouter les changements de pause globale
+          addPauseCallback(handlePause);
+
+          // Appliquer l'état actuel
+          if (isGlobalBlindtestPaused()) {
+            video.pause();
+          }
+        }
+      }, 100);
     }
     console.log("[BlindtestCore.showQuestion] HTML généré:", player.innerHTML);
   }
@@ -309,7 +427,11 @@ export class BlindtestCore {
     setTimeout(() => {
       try {
         import("./ws").then(({ ws }) => {
-          ws.emit("blindtest-lock");
+          const eventName =
+            this.sectionId === 0
+              ? "blindtest-lock"
+              : `blindtest-lock-section-${this.sectionId}`;
+          ws.emit(eventName);
         });
       } catch (e) {
         console.warn("[BlindtestCore] Impossible d'émettre blindtest-lock:", e);

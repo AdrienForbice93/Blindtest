@@ -1,27 +1,65 @@
-// Préparation asynchrone de blindtests complets (5 en avance)
-// Utilisation : import et appel de prepareBlindtests() au démarrage serveur
-
+// Utilitaires de préparation et sélection de questions blindtest
 import * as fs from "fs";
 import * as path from "path";
 import { spawn } from "child_process";
 import * as crypto from "crypto";
-
-const PREPARED_DIR = path.join(process.cwd(), "data/blindtest_prepared");
-export const NB_PREPARED = 10;
-export const NB_MIN_READY = 5;
 import Database from "better-sqlite3";
+
+// --- Constantes pour le nombre de blindtests préparés ---
+// À adapter selon le besoin métier
+export const NB_MIN_READY = 3; // nombre minimum de blindtests prêts
+export const NB_PREPARED = 10; // nombre maximum de blindtests préparés
+
+// --- Utilitaires communs ---
+/**
+ * Normalise un nom de dossier (sans accents, espaces, apostrophes, etc.)
+ */
+function normalizeFolderName(str: string): string {
+  return (
+    str
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "") // retire les accents
+      .replace(/[''`]/g, "_") // apostrophes diverses
+      .replace(/[^a-zA-Z0-9-_]/g, "_") // tout le reste non alphanum
+      .replace(/_+/g, "_") // pas de double underscore
+      .replace(/^_+|_+$/g, "") // pas d'underscore en début/fin
+      .slice(0, 40) || // limite la longueur
+    "autre"
+  );
+}
+
+/**
+ * Extrait l'ID YouTube depuis une URL
+ */
+function extractYouTubeId(url: string): string {
+  const match = url.match(/[?&]v=([\w-]{11})/);
+  return match ? match[1] : crypto.createHash("md5").update(url).digest("hex");
+}
+
+// --- Configuration base de données ---
 const dbPath = path.join(process.cwd(), "data/grid.db");
 const db = new Database(dbPath, { readonly: true });
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-interface BlindtestQuestion {
-  id: number;
-  youtubeLinks: string;
-  [key: string]: any;
-}
 
 const VIDEO_STOCK_DIR = path.join(process.cwd(), "data/videos");
+
+const FAILED_VID_PATH = path.join(process.cwd(), "data/failedVid.json");
+type FailedVidEntry = { url: string; reason: string };
+
+function loadFailedVid(): FailedVidEntry[] {
+  try {
+    const arr = JSON.parse(fs.readFileSync(FAILED_VID_PATH, "utf-8"));
+    if (Array.isArray(arr)) return arr.filter((e) => e && e.url && e.reason);
+  } catch {}
+  return [];
+}
+
+export function addFailedVid(url: string, reason: string) {
+  const arr = loadFailedVid();
+  if (!arr.some((e) => e.url === url && e.reason === reason)) {
+    arr.push({ url, reason });
+    fs.writeFileSync(FAILED_VID_PATH, JSON.stringify(arr, null, 2));
+  }
+}
 
 // --- Gestion blacklist vidéos échouées (YouTube bloqué, etc.) ---
 /**
@@ -48,23 +86,12 @@ export async function prepareQuestion(params: {
 }> {
   const { category, subcategory, mediaType, youtubeUrl, answers, poster } =
     params;
-  // Normalisation des dossiers
-  function normalizeFolderName(str: string): string {
-    return (
-      str
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[’'`]/g, "_")
-        .replace(/[^a-zA-Z0-9-_]/g, "_")
-        .replace(/_+/g, "_")
-        .replace(/^_+|_+$/g, "")
-        .slice(0, 40) || "autre"
-    );
-  }
+
   const normCategory = normalizeFolderName(category);
   const normSubcategory = normalizeFolderName(subcategory);
   const folder = path.join(VIDEO_STOCK_DIR, normCategory, normSubcategory);
   if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
+
   // Génération du nom de fichier média
   const titre =
     answers && answers[0]
@@ -73,12 +100,11 @@ export async function prepareQuestion(params: {
           .replace(/\s+/g, "_")
           .slice(0, 40)
       : "question";
-  const ytIdMatch = youtubeUrl.match(/[?&]v=([\w-]{11})/);
-  const ytId = ytIdMatch
-    ? ytIdMatch[1]
-    : crypto.createHash("md5").update(youtubeUrl).digest("hex");
+
+  const ytId = extractYouTubeId(youtubeUrl);
   const ext =
     mediaType === "audio" ? "mp3" : mediaType === "video" ? "mp4" : "jpg";
+
   // Dossier pour l'extrait (jamais dans le même dossier que la vidéo source)
   const extraitDir = path.join(
     process.cwd(),
@@ -98,6 +124,7 @@ export async function prepareQuestion(params: {
   } else if (mediaType === "image") {
     throw new Error("Extraction d'image non implémentée");
   }
+
   return {
     category,
     subcategory,
@@ -108,22 +135,6 @@ export async function prepareQuestion(params: {
     folder,
     timestamp: Date.now(),
   };
-}
-const FAILED_VID_PATH = path.join(process.cwd(), "data/failedVid.json");
-type FailedVidEntry = { url: string; reason: string };
-function loadFailedVid(): FailedVidEntry[] {
-  try {
-    const arr = JSON.parse(fs.readFileSync(FAILED_VID_PATH, "utf-8"));
-    if (Array.isArray(arr)) return arr.filter((e) => e && e.url && e.reason);
-  } catch {}
-  return [];
-}
-function addFailedVid(url: string, reason: string) {
-  const arr = loadFailedVid();
-  if (!arr.some((e) => e.url === url && e.reason === reason)) {
-    arr.push({ url, reason });
-    fs.writeFileSync(FAILED_VID_PATH, JSON.stringify(arr, null, 2));
-  }
 }
 
 /**
@@ -141,6 +152,7 @@ export function selectTestQuestion(
       `SELECT * FROM prepared_questions WHERE category = ? AND subcategory IN (${placeholders})`
     )
     .all(category, ...subcategories);
+
   // Décoder answers, injecter mainAnswer et corriger mediaFile pour HTTP
   for (const q of rows) {
     try {
@@ -149,13 +161,19 @@ export function selectTestQuestion(
     } catch {
       q.mainAnswer = undefined;
     }
+    // Créer un ID opaque pour masquer le nom du fichier
     if (typeof q.mediaFile === "string") {
-      const match = q.mediaFile.replace(/\\/g, "/").match(/extrait\/.*$/);
-      if (match) {
-        q.mediaFile = "/media/" + match[0];
-      }
+      const mediaId = crypto
+        .createHash("md5")
+        .update(q.mediaFile + q.id)
+        .digest("hex");
+      // Stocker la correspondance ID→fichier pour la route /secure-media/:id
+      (global as any).mediaMap = (global as any).mediaMap || new Map();
+      (global as any).mediaMap.set(mediaId, q.mediaFile);
+      q.mediaFile = `/api/blindtest/secure-media/${mediaId}`;
     }
   }
+
   if (rows.length === 0) return [];
   // Mélange et retourne une seule question
   const idx = Math.floor(Math.random() * rows.length);
@@ -180,22 +198,8 @@ function extractMedia(
     console.log(
       `[extractMedia] Début extraction: ${ytUrl} (${mediaType}) → ${outFile}`
     );
+
     // Organisation du stockage : catégorie/sous-catégorie/nom lisible
-    // Recherche intelligente des champs de catégorie et sous-catégorie
-    // Fonction utilitaire pour normaliser les noms de dossier (sans accents, espaces, apostrophes, etc.)
-    function normalizeFolderName(str: string): string {
-      return (
-        str
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "") // retire les accents
-          .replace(/[’'`]/g, "_") // apostrophes diverses
-          .replace(/[^a-zA-Z0-9-_]/g, "_") // tout le reste non alphanum
-          .replace(/_+/g, "_") // pas de double underscore
-          .replace(/^_+|_+$/g, "") // pas d'underscore en début/fin
-          .slice(0, 40) || // limite la longueur
-        "autre"
-      );
-    }
     let category =
       q?.category || q?.categorie || q?.theme || q?.thematique || "autre";
     let subcategory =
@@ -205,8 +209,10 @@ function extractMedia(
       q?.sousTheme ||
       q?.sous_theme ||
       "autre";
+
     category = normalizeFolderName(String(category).trim());
     subcategory = normalizeFolderName(String(subcategory).trim());
+
     let titre =
       Array.isArray(q?.answers) && q.answers.length > 0
         ? q.answers[0]
@@ -215,10 +221,8 @@ function extractMedia(
       .replace(/[^a-zA-Z0-9-_ ]/g, "")
       .replace(/\s+/g, "_")
       .slice(0, 40);
-    const ytIdMatch = ytUrl.match(/[?&]v=([\w-]{11})/);
-    const ytId = ytIdMatch
-      ? ytIdMatch[1]
-      : crypto.createHash("md5").update(ytUrl).digest("hex");
+
+    const ytId = extractYouTubeId(ytUrl);
     const videoDir = path.join(VIDEO_STOCK_DIR, category, subcategory);
     if (!fs.existsSync(videoDir)) fs.mkdirSync(videoDir, { recursive: true });
     const stockVideoPath = path.join(videoDir, `${ytId}_${titre}.mp4`);
@@ -243,9 +247,11 @@ function extractMedia(
     probe.on("spawn", () => {
       console.log(`[extractMedia] yt-dlp --get-duration lancé.`);
     });
+
     let duration = 0;
     let probeData = "";
     let probeErr = "";
+
     probe.stdout.on("data", (d: Buffer) => {
       probeData += d.toString();
       process.stdout.write(`[yt-dlp][stdout] ${d}`);
@@ -254,6 +260,7 @@ function extractMedia(
       probeErr += d.toString();
       process.stderr.write(`[yt-dlp][stderr] ${d}`);
     });
+
     probe.on("close", (probeCode: number) => {
       console.log(`[extractMedia] yt-dlp terminé (code ${probeCode})`);
       if (probeCode !== 0) {
@@ -273,6 +280,7 @@ function extractMedia(
           )
         );
       }
+
       const parts = probeData.trim().split(":").map(Number);
       if (parts.length === 3)
         duration = parts[0] * 3600 + parts[1] * 60 + parts[2];
@@ -313,6 +321,7 @@ function extractMedia(
             outFile,
           ];
         }
+
         let ffmpegErr = "";
         console.log(
           `[extractMedia] Lancement ffmpeg: ${ffmpegCmd} ${ffmpegArgs.join(
@@ -357,6 +366,7 @@ function extractMedia(
           stockVideoPath,
           ytUrl,
         ];
+
         let dlErr = "";
         console.log(
           `[extractMedia] Lancement yt-dlp download: ${ytDlpCmd} ${ytDlpArgs.join(
@@ -392,7 +402,6 @@ function extractMedia(
     });
   });
 }
-// ...existing code...
 
 /**
  * Sélectionne 15 questions équilibrées (5 vidéos, 5 sons, 5 images) parmi plusieurs sous-catégories,
@@ -408,6 +417,7 @@ export function selectBalancedQuestions(
   dbInstance?: Database.Database
 ): any[] {
   const dbUsed = dbInstance || db;
+
   // Récupérer toutes les questions préparées des sous-catégories
   const placeholders = subcategories.map(() => "?").join(",");
   const rows: any[] = dbUsed
@@ -415,7 +425,8 @@ export function selectBalancedQuestions(
       `SELECT * FROM prepared_questions WHERE category = ? AND subcategory IN (${placeholders})`
     )
     .all(category, ...subcategories);
-  // Décoder answers, injecter mainAnswer et corriger mediaFile pour HTTP
+
+  // Décoder answers, injecter mainAnswer et créer un ID opaque pour le média
   for (const q of rows) {
     try {
       const arr = JSON.parse(q.answers);
@@ -423,20 +434,25 @@ export function selectBalancedQuestions(
     } catch {
       q.mainAnswer = undefined;
     }
-    // Mapping chemin local -> URL HTTP
+    // Créer un ID opaque pour masquer le nom du fichier
     if (typeof q.mediaFile === "string") {
-      // Cherche le sous-chemin extrait/...
-      const match = q.mediaFile.replace(/\\/g, "/").match(/extrait\/.*$/);
-      if (match) {
-        q.mediaFile = "/media/" + match[0];
-      }
+      const mediaId = crypto
+        .createHash("md5")
+        .update(q.mediaFile + q.id)
+        .digest("hex");
+      // Stocker la correspondance ID→fichier pour la route /secure-media/:id
+      (global as any).mediaMap = (global as any).mediaMap || new Map();
+      (global as any).mediaMap.set(mediaId, q.mediaFile);
+      q.mediaFile = `/api/blindtest/secure-media/${mediaId}`;
     }
   }
+
   // Grouper par mediaType
   const byType: Record<string, any[]> = { video: [], audio: [], image: [] };
   for (const q of rows) {
     if (byType[q.mediaType]) byType[q.mediaType].push(q);
   }
+
   // Mélanger chaque type
   function shuffle(arr: any[]) {
     for (let i = arr.length - 1; i > 0; i--) {
@@ -445,23 +461,28 @@ export function selectBalancedQuestions(
     }
     return arr;
   }
+
   shuffle(byType.video);
   shuffle(byType.audio);
   shuffle(byType.image);
+
   // Répartition équitable par sous-catégorie
   const n = subcategories.length;
   const perSub = (total: number) => Math.max(1, Math.floor(total / n));
   const result: any[] = [];
   const usedAnswers = new Set<string>();
+
   // Pour chaque type, répartir équitablement
   for (const type of ["video", "audio", "image"]) {
     let pool = byType[type].filter(
       (q) => q.mainAnswer && !usedAnswers.has(q.mainAnswer)
     );
+
     // Répartition par sous-catégorie
-    let perType = 5;
+    let perType = 1; // Changé de 5 à 1 pour 3 questions total (1 video, 1 audio, 1 image)
     let perSubcat = perSub(perType);
     let taken = 0;
+
     for (const sub of subcategories) {
       const subPool = pool.filter((q) => q.subcategory === sub);
       let toTake = Math.min(perSubcat, perType - taken);
@@ -475,6 +496,7 @@ export function selectBalancedQuestions(
         }
       }
     }
+
     // Si pas assez, compléter avec le reste du pool (autres sous-catégories)
     if (taken < perType) {
       for (const q of pool) {
@@ -487,7 +509,8 @@ export function selectBalancedQuestions(
       }
     }
   }
+
   // Mélanger le résultat final
   shuffle(result);
-  return result.slice(0, 15);
+  return result.slice(0, 3); // Changé de 15 à 3 pour les tests
 }

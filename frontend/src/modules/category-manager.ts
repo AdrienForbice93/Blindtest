@@ -1,4 +1,6 @@
 // Copyright (c) 2025 Didead/AdrienForbice. Tous droits réservés.
+// Gestionnaire des catégories et sous-catégories
+
 // Module de gestion des catégories et sous-catégories pour le blindtest
 
 /**
@@ -59,7 +61,8 @@ export function renderSubcategories(
   selectedSubcategories: Set<string>,
   selectSubcategory: (sub: string) => void,
   onSubcategorySelectionChange: () => void,
-  counts?: Record<string, number>
+  counts?: Record<string, number>,
+  category?: string
 ) {
   const ul = document.getElementById("subcategories-list");
   if (!ul) return;
@@ -101,12 +104,62 @@ export function renderSubcategories(
       li.appendChild(badge);
     }
 
-    // Clic sur toute la ligne (hors checkbox) pour la préparation
+    // Clic sur la ligne (hors checkbox/bouton) pour la sélection
     li.addEventListener("click", (e) => {
-      if ((e.target as HTMLElement).tagName !== "INPUT") {
+      if (
+        (e.target as HTMLElement).tagName !== "INPUT" &&
+        (e.target as HTMLElement).tagName !== "BUTTON"
+      ) {
         selectSubcategory(sub);
       }
     });
     ul.appendChild(li);
   });
+
+  // Bouton unique "Gérer questions" en bas de la liste
+  const crudBtn = document.createElement("button");
+  crudBtn.className = "btn btn-outline-secondary mt-3 w-100";
+  crudBtn.textContent = "Gérer questions";
+  crudBtn.style.fontSize = "1em";
+  crudBtn.onclick = async (e) => {
+    e.stopPropagation();
+    // Ouvre la modal et le CRUD blindtest pour la catégorie et la sous-catégorie active (en violet)
+    const { renderBlindtestCrudList } = await import(
+      "./blindtest-questions-crud.js"
+    );
+    const modal = document.getElementById("blindtest-crud-modal");
+    if (modal) {
+      modal.style.display = "block";
+      // Attacher les événements de fermeture à chaque ouverture
+      const closeModalBtn = document.getElementById(
+        "close-blindtest-crud-modal"
+      );
+      const closeModalBtnFooter = document.getElementById(
+        "close-blindtest-crud-modal-footer"
+      );
+      if (closeModalBtn) {
+        closeModalBtn.onclick = () => {
+          modal.style.display = "none";
+        };
+      }
+      if (closeModalBtnFooter) {
+        closeModalBtnFooter.onclick = () => {
+          modal.style.display = "none";
+        };
+      }
+      modal.onclick = (evt) => {
+        if (evt.target === modal) modal.style.display = "none";
+      };
+      // Trouver la sous-catégorie active (celle dont le <li> a la classe 'active')
+      let activeSub = null;
+      ul.querySelectorAll(".list-group-item").forEach((li) => {
+        if (li.classList.contains("active")) {
+          const span = li.querySelector("span");
+          if (span) activeSub = span.textContent;
+        }
+      });
+      await renderBlindtestCrudList(category || "", activeSub || "");
+    }
+  };
+  ul.parentElement?.appendChild(crudBtn);
 }
